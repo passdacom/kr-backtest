@@ -1,0 +1,553 @@
+/* ===== KR Backtest Frontend ===== */
+(() => {
+  'use strict';
+
+  const API_BASE = '';
+
+  // ===== API Layer =====
+  const API = {
+    getScanRuns: () => apiFetch('/api/scan-runs'),
+    getScanStatus: () => apiFetch('/api/scan/status'),
+    getSignalEvents: (params) => apiFetch('/api/signal-events?' + new URLSearchParams(params)),
+    getSignalStats: (period) => apiFetch('/api/analysis/signal-stats?period=' + (period || 'all')),
+    getSimilarNow: (signals, date) => apiFetch('/api/analysis/similar-now?signals=' + encodeURIComponent(signals) + '&date=' + date),
+    getSignalReturns: (signal, period) => apiFetch(`/api/signal-returns?signal=${encodeURIComponent(signal)}&period=${period}`),
+  };
+
+  async function apiFetch(path, opts = {}) {
+    try {
+      const res = await fetch(API_BASE + path, opts);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: res.statusText }));
+        throw new Error(err.error || err.message || `HTTP ${res.status}`);
+      }
+      return res.json();
+    } catch (e) {
+      if (e.name === 'TypeError' && e.message.includes('fetch')) {
+        throw new Error('서버에 연결할 수 없습니다');
+      }
+      throw e;
+    }
+  }
+
+  // ===== Toast =====
+  function showToast(msg, type = 'info') {
+    const container = document.getElementById('toast-container');
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.textContent = msg;
+    container.appendChild(toast);
+    setTimeout(() => toast.remove(), 3000);
+  }
+
+  // ===== Theme =====
+  const themeBtn = document.getElementById('theme-toggle');
+  function applyTheme(theme) {
+    document.body.className = theme;
+    themeBtn.textContent = theme === 'dark' ? '🌙' : '☀️';
+    localStorage.setItem('kr_backtest_theme', theme);
+  }
+
+  themeBtn.addEventListener('click', () => {
+    applyTheme(document.body.classList.contains('dark') ? 'light' : 'dark');
+  });
+
+  // Init theme
+  const savedTheme = localStorage.getItem('kr_backtest_theme') || 'dark';
+  applyTheme(savedTheme);
+
+  // ===== Tab Navigation =====
+  const tabNav = document.getElementById('tab-nav');
+  const tabButtons = tabNav.querySelectorAll('button');
+
+  tabNav.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    activateTab(btn.dataset.tab);
+  });
+
+  function activateTab(tab) {
+    tabButtons.forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.tab-content').forEach(el => {
+      el.classList.toggle('active', el.id === `tab-${tab}`);
+    });
+    if (tab === 'scan')     loadScanStatus();
+    if (tab === 'analysis') loadSignalStats();
+    if (tab === 'events')   loadEvents();
+    if (tab === 'patterns') initPatternDate();
+  }
+
+  // ===== Tab 1: Scan Status =====
+  async function loadScanStatus() {
+    try {
+      const [status, runs] = await Promise.all([
+        API.getScanStatus().catch(() => null),
+        API.getScanRuns().catch(() => [])
+      ]);
+
+      if (status) {
+        const lastScan = status.last_scan;
+        document.getElementById('last-scan-time').textContent =
+          lastScan ? (lastScan.scan_date || '-') + ' (' + (lastScan.total_scanned || 0) + '종목)' : '-';
+        document.getElementById('tracked-symbols-count').textContent = formatNumber(status.tracked_symbols || 0);
+        document.getElementById('total-events-count').textContent = formatNumber(status.total_events || 0);
+        document.getElementById('total-history-count').textContent = formatNumber(status.total_history_rows || 0);
+
+        const dot = document.getElementById('header-scan-dot');
+        const text = document.getElementById('header-scan-text');
+        if (lastScan) {
+          dot.className = 'dot';
+          text.textContent = '최근: ' + (lastScan.scan_date || '-');
+        } else {
+          dot.className = 'dot idle';
+          text.textContent = '데이터 없음';
+        }
+      }
+
+      renderScanHistory(Array.isArray(runs) ? runs : []);
+    } catch (e) {
+      showToast('스캔 현황 로딩 실패: ' + e.message, 'error');
+    }
+  }
+
+  function renderScanHistory(runs) {
+    const tbody = document.getElementById('scan-history-body');
+    if (!runs.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-state"><p>KR Stock Scanner에서 스캔을 실행하면 이력이 쌓입니다</p></td></tr>';
+      return;
+    }
+    tbody.innerHTML = runs.map(r => `<tr>
+      <td>${r.scan_date || '-'}</td>
+      <td>${formatNumber(r.total_scanned || 0)}</td>
+      <td>${formatNumber(r.signals_found || 0)}</td>
+      <td>${r.duration_seconds ? r.duration_seconds.toFixed(1) + 's' : '-'}</td>
+      <td><span class="status-badge ${r.status === 'completed' ? 'status-success' : 'status-fail'}">${r.status || '-'}</span></td>
+    </tr>`).join('');
+  }
+
+  // ===== Tab 3: Signal Analysis =====
+  let currentSignalStats = [];
+  let returnChart = null;
+
+  const analysisPeriod = document.getElementById('analysis-period');
+  analysisPeriod.addEventListener('change', () => loadSignalStats());
+
+  async function loadSignalStats() {
+    const period = analysisPeriod.value;
+    try {
+      const data = await API.getSignalStats(period);
+      currentSignalStats = Array.isArray(data) ? data : (data.data || []);
+      renderSignalStatsTable(currentSignalStats);
+      renderComboCheckboxes(currentSignalStats);
+    } catch (e) {
+      showToast('신호 분석 로딩 실패: ' + e.message, 'error');
+    }
+  }
+
+  function renderSignalStatsTable(stats) {
+    const tbody = document.getElementById('signal-stats-body');
+    if (!stats.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-state"><p>분석할 데이터가 없습니다. 먼저 스캔을 실행하세요.</p></td></tr>';
+      return;
+    }
+    tbody.innerHTML = stats.map(s => `<tr class="clickable signal-row" data-signal="${esc(s.signal_name || s.name)}">
+      <td><span class="badge ${getBadgeClass(s.signal_name || s.name)}">${esc(s.signal_name || s.name)}</span></td>
+      <td>${formatNumber(s.count || 0)}</td>
+      <td>${formatReturnCell(s.ret_5d_mean, s.ret_5d_std)}</td>
+      <td>${formatWinRate(s.win_5d)}</td>
+      <td>${formatReturnCell(s.ret_20d_mean, s.ret_20d_std)}</td>
+      <td>${formatWinRate(s.win_20d)}</td>
+      <td>${formatReturnCell(s.ret_60d_mean, s.ret_60d_std)}</td>
+      <td>${formatWinRate(s.win_60d)}</td>
+    </tr>`).join('');
+
+    // Click handler for rows
+    tbody.querySelectorAll('.signal-row').forEach(row => {
+      row.addEventListener('click', () => {
+        tbody.querySelectorAll('.signal-row').forEach(r => r.classList.remove('selected'));
+        row.classList.add('selected');
+        loadReturnDistribution(row.dataset.signal);
+      });
+    });
+  }
+
+  async function loadReturnDistribution(signalName) {
+    const period = analysisPeriod.value;
+    try {
+      const data = await API.getSignalReturns(signalName, period);
+      const returns = Array.isArray(data) ? data : (data.data || data.returns || []);
+      renderReturnChart(returns, signalName);
+    } catch (e) {
+      showToast('수익률 분포 로딩 실패: ' + e.message, 'error');
+    }
+  }
+
+  function renderReturnChart(returns, label) {
+    document.getElementById('chart-placeholder').style.display = 'none';
+    document.getElementById('return-chart-container').style.display = 'block';
+
+    if (returnChart) returnChart.destroy();
+
+    // Build histogram bins
+    const vals = returns.map(r => typeof r === 'number' ? r : (r.return_5d || r.ret || 0));
+    if (!vals.length) {
+      document.getElementById('chart-placeholder').style.display = 'block';
+      document.getElementById('return-chart-container').style.display = 'none';
+      return;
+    }
+
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const binCount = 20;
+    const binSize = (max - min) / binCount || 1;
+    const bins = Array(binCount).fill(0);
+    const labels = [];
+
+    for (let i = 0; i < binCount; i++) {
+      const lo = min + i * binSize;
+      labels.push((lo * 100).toFixed(1) + '%');
+    }
+    vals.forEach(v => {
+      let idx = Math.floor((v - min) / binSize);
+      if (idx >= binCount) idx = binCount - 1;
+      if (idx < 0) idx = 0;
+      bins[idx]++;
+    });
+
+    const isDark = document.body.classList.contains('dark');
+    const gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    const textColor = isDark ? '#94a3b8' : '#64748b';
+
+    const ctx = document.getElementById('return-chart').getContext('2d');
+    returnChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [{
+          label: `${label} 수익률 분포`,
+          data: bins,
+          backgroundColor: bins.map((_, i) => {
+            const lo = min + i * binSize;
+            return lo >= 0 ? 'rgba(16, 185, 129, 0.6)' : 'rgba(239, 68, 68, 0.6)';
+          }),
+          borderRadius: 3,
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              title: (items) => items[0].label,
+              label: (item) => `${item.raw}건`
+            }
+          }
+        },
+        scales: {
+          x: { ticks: { color: textColor, maxRotation: 45 }, grid: { color: gridColor } },
+          y: { ticks: { color: textColor }, grid: { color: gridColor } }
+        }
+      }
+    });
+  }
+
+  // Combo Analysis
+  function renderComboCheckboxes(stats) {
+    const container = document.getElementById('combo-checkboxes');
+    const signals = stats.map(s => s.signal_name || s.name).filter(Boolean);
+    container.innerHTML = signals.map(s => `<label data-signal="${esc(s)}">
+      <input type="checkbox" value="${esc(s)}"> ${esc(s)}
+    </label>`).join('');
+
+    container.querySelectorAll('label').forEach(lbl => {
+      lbl.addEventListener('click', () => {
+        setTimeout(() => {
+          lbl.classList.toggle('checked', lbl.querySelector('input').checked);
+        }, 0);
+      });
+    });
+  }
+
+  document.getElementById('btn-combo-analyze').addEventListener('click', async () => {
+    const checked = [...document.querySelectorAll('#combo-checkboxes input:checked')].map(c => c.value);
+    if (!checked.length) {
+      showToast('분석할 신호를 선택하세요', 'error');
+      return;
+    }
+    try {
+      const data = await API.getSimilarNow(checked.join(','), analysisPeriod.value);
+      const result = data.data || data;
+      const el = document.getElementById('combo-result');
+      el.style.display = 'block';
+      el.innerHTML = `
+        <div class="stat"><span class="stat-label">선택 신호:</span><span class="stat-value">${checked.join(', ')}</span></div>
+        <div class="stat"><span class="stat-label">발생 횟수:</span><span class="stat-value">${formatNumber(result.count || 0)}회</span></div>
+        <div class="stat"><span class="stat-label">5일 평균수익률:</span><span class="stat-value ${returnClass(result.avg_ret_5d)}">${formatPercent(result.avg_ret_5d)}</span></div>
+        <div class="stat"><span class="stat-label">5일 승률:</span><span class="stat-value">${formatPercent(result.win_5d)}</span></div>
+        <div class="stat"><span class="stat-label">20일 평균수익률:</span><span class="stat-value ${returnClass(result.avg_ret_20d)}">${formatPercent(result.avg_ret_20d)}</span></div>
+        <div class="stat"><span class="stat-label">20일 승률:</span><span class="stat-value">${formatPercent(result.win_20d)}</span></div>
+      `;
+    } catch (e) {
+      showToast('조합 분석 실패: ' + e.message, 'error');
+    }
+  });
+
+  // ===== Tab 4: Events =====
+  let eventsPage = 1;
+  const eventsPerPage = 30;
+
+  document.getElementById('btn-filter-apply').addEventListener('click', () => {
+    eventsPage = 1;
+    loadEvents();
+  });
+
+  async function loadEvents() {
+    const params = {};
+    const from = document.getElementById('filter-date-from').value;
+    const to = document.getElementById('filter-date-to').value;
+    const signal = document.getElementById('filter-signal').value;
+    const stock = document.getElementById('filter-stock').value.trim();
+    const market = document.getElementById('filter-market').value;
+
+    if (from) params.date_from = from;
+    if (to) params.date_to = to;
+    if (signal) params.signal = signal;
+    if (stock) params.stock = stock;
+    if (market) params.market = market;
+    params.page = eventsPage;
+    params.limit = eventsPerPage;
+
+    try {
+      const data = await API.getSignalEvents(params);
+      const events = Array.isArray(data) ? data : (data.data || []);
+      const total = data.total || events.length;
+      renderEventsTable(events);
+      renderPagination(total);
+      populateSignalFilter(events);
+    } catch (e) {
+      showToast('이벤트 목록 로딩 실패: ' + e.message, 'error');
+    }
+  }
+
+  function renderEventsTable(events) {
+    const tbody = document.getElementById('events-body');
+    if (!events.length) {
+      tbody.innerHTML = '<tr><td colspan="11" class="empty-state"><p>해당 조건의 이벤트가 없습니다</p></td></tr>';
+      return;
+    }
+    tbody.innerHTML = events.map(ev => `<tr class="clickable" data-event='${JSON.stringify({ name: ev.name, code: ev.symbol })}'>
+      <td>${formatDate(ev.scan_date)}</td>
+      <td>${esc(ev.name || '-')}</td>
+      <td>${esc(ev.market || '-')}</td>
+      <td>${(ev.signals || []).map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join(' ')}</td>
+      <td>${formatNumber(ev.price_close || 0)}</td>
+      <td>${ev.rsi14 != null ? ev.rsi14.toFixed(0) : '-'}</td>
+      <td>${ev.trend_score != null ? ev.trend_score.toFixed(0) : '-'}</td>
+      <td>${ev.momentum_score != null ? ev.momentum_score.toFixed(0) : '-'}</td>
+      <td class="${returnClass(ev.return_5d)}">${formatPercent(ev.return_5d)}</td>
+      <td class="${returnClass(ev.return_20d)}">${formatPercent(ev.return_20d)}</td>
+      <td class="${returnClass(ev.return_60d)}">${formatPercent(ev.return_60d)}</td>
+    </tr>`).join('');
+  }
+
+  function renderPagination(total) {
+    const container = document.getElementById('events-pagination');
+    const totalPages = Math.ceil(total / eventsPerPage) || 1;
+    if (totalPages <= 1) { container.innerHTML = ''; return; }
+
+    let html = `<button ${eventsPage <= 1 ? 'disabled' : ''} data-page="${eventsPage - 1}">&laquo; 이전</button>`;
+    html += `<span class="page-info">${eventsPage} / ${totalPages}</span>`;
+    html += `<button ${eventsPage >= totalPages ? 'disabled' : ''} data-page="${eventsPage + 1}">다음 &raquo;</button>`;
+    container.innerHTML = html;
+
+    container.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        eventsPage = parseInt(btn.dataset.page);
+        loadEvents();
+      });
+    });
+  }
+
+  function populateSignalFilter(events) {
+    const select = document.getElementById('filter-signal');
+    if (select.options.length > 1) return; // already populated
+    const signals = new Set();
+    events.forEach(ev => (ev.signals || []).forEach(s => signals.add(s)));
+    signals.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      select.appendChild(opt);
+    });
+  }
+
+  // ===== Tab 5: Pattern Match =====
+  function initPatternDate() {
+    const input = document.getElementById('pattern-date');
+    if (!input.value) {
+      input.value = new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  document.getElementById('btn-load-patterns').addEventListener('click', loadPatterns);
+
+  async function loadPatterns() {
+    const date = document.getElementById('pattern-date').value;
+    if (!date) { showToast('날짜를 선택하세요', 'error'); return; }
+
+    const grid = document.getElementById('pattern-grid');
+    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><div class="spinner"></div><p style="margin-top:12px;">로딩 중...</p></div>';
+
+    try {
+      const data = await API.getSignalEvents({ date_from: date, date_to: date, limit: 100 });
+      const events = Array.isArray(data) ? data : (data.data || []);
+      renderPatternCards(events);
+    } catch (e) {
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><p>데이터를 불러올 수 없습니다</p></div>';
+      showToast('패턴 로딩 실패: ' + e.message, 'error');
+    }
+  }
+
+  function renderPatternCards(events) {
+    const grid = document.getElementById('pattern-grid');
+    if (!events.length) {
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><div class="icon">&#128270;</div><h3>해당 날짜에 신호가 없습니다</h3><p>다른 날짜를 선택해 보세요</p></div>';
+      return;
+    }
+
+    grid.innerHTML = events.map(ev => `<div class="pattern-card">
+      <div class="stock-name">${esc(ev.name || '-')}</div>
+      <div class="stock-market">${esc(ev.market || '-')}</div>
+      <div class="badges">${(ev.signals || []).map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join('')}</div>
+      <div class="metrics">
+        <div><div class="metric-label">RSI</div><div class="metric-value">${ev.rsi14 != null ? ev.rsi14.toFixed(0) : '-'}</div></div>
+        <div><div class="metric-label">추세점수</div><div class="metric-value">${ev.trend_score != null ? ev.trend_score.toFixed(0) : '-'}</div></div>
+        <div><div class="metric-label">모멘텀</div><div class="metric-value">${ev.momentum_score != null ? ev.momentum_score.toFixed(0) : '-'}</div></div>
+      </div>
+      <button class="btn btn-similar" data-signals="${esc((ev.signals || []).join(','))}" data-date="${esc(ev.scan_date || '')}">과거 유사패턴 보기</button>
+    </div>`).join('');
+
+    // Similar pattern buttons
+    grid.querySelectorAll('.btn-similar').forEach(btn => {
+      btn.addEventListener('click', () => {
+        showSimilarPatterns(btn.dataset.signals, btn.dataset.date);
+      });
+    });
+  }
+
+  async function showSimilarPatterns(signalsStr, date) {
+    openModal('유사 패턴 분석', '<div style="text-align:center;padding:20px;"><div class="spinner"></div><p style="margin-top:8px;">분석 중...</p></div>');
+    try {
+      const data = await API.getSimilarNow(signalsStr, date);
+      const result = data.data || data;
+      document.getElementById('modal-body').innerHTML = `
+        <div class="combo-result">
+          <div class="stat"><span class="stat-label">신호 조합:</span><span class="stat-value">${signalsStr.split(',').map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join(' ')}</span></div>
+          <div class="stat"><span class="stat-label">과거 동일 패턴 발생:</span><span class="stat-value">${formatNumber(result.count || 0)}회</span></div>
+          <hr style="border-color:var(--border); margin: 12px 0;">
+          <div class="stat"><span class="stat-label">5일 평균수익률:</span><span class="stat-value ${returnClass(result.avg_ret_5d)}">${formatPercent(result.avg_ret_5d)}</span></div>
+          <div class="stat"><span class="stat-label">5일 승률:</span><span class="stat-value">${formatPercent(result.win_5d)}</span></div>
+          <div class="stat"><span class="stat-label">20일 평균수익률:</span><span class="stat-value ${returnClass(result.avg_ret_20d)}">${formatPercent(result.avg_ret_20d)}</span></div>
+          <div class="stat"><span class="stat-label">20일 승률:</span><span class="stat-value">${formatPercent(result.win_20d)}</span></div>
+          <div class="stat"><span class="stat-label">60일 평균수익률:</span><span class="stat-value ${returnClass(result.avg_ret_60d)}">${formatPercent(result.avg_ret_60d)}</span></div>
+          <div class="stat"><span class="stat-label">60일 승률:</span><span class="stat-value">${formatPercent(result.win_60d)}</span></div>
+        </div>
+      `;
+    } catch (e) {
+      document.getElementById('modal-body').innerHTML = `<p style="color:var(--accent-red);">분석 실패: ${esc(e.message)}</p>`;
+    }
+  }
+
+  // ===== Modal =====
+  function openModal(title, bodyHtml) {
+    document.getElementById('modal-title').textContent = title;
+    document.getElementById('modal-body').innerHTML = bodyHtml;
+    document.getElementById('modal-overlay').classList.add('active');
+  }
+
+  function closeModal() {
+    document.getElementById('modal-overlay').classList.remove('active');
+  }
+
+  document.getElementById('modal-close').addEventListener('click', closeModal);
+  document.getElementById('modal-overlay').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeModal();
+  });
+
+  // ===== Utility Functions =====
+  function esc(str) {
+    if (str == null) return '';
+    const div = document.createElement('div');
+    div.textContent = String(str);
+    return div.innerHTML;
+  }
+
+  function formatNumber(n) {
+    if (n == null) return '-';
+    return Number(n).toLocaleString('ko-KR');
+  }
+
+  function formatPercent(v) {
+    if (v == null || isNaN(v)) return '-';
+    return (v * 100).toFixed(2) + '%';
+  }
+
+  function formatReturnCell(mean, std) {
+    if (mean == null) return '-';
+    const cls = returnClass(mean);
+    const stdStr = std != null ? ' ±' + (std * 100).toFixed(2) + '%' : '';
+    return `<span class="${cls}">${(mean * 100).toFixed(2)}%${stdStr}</span>`;
+  }
+
+  function formatWinRate(v) {
+    if (v == null || isNaN(v)) return '-';
+    return (v * 100).toFixed(1) + '%';
+  }
+
+  function returnClass(v) {
+    if (v == null || isNaN(v)) return 'return-neutral';
+    return v > 0 ? 'return-positive' : v < 0 ? 'return-negative' : 'return-neutral';
+  }
+
+  function formatDate(d) {
+    if (!d) return '-';
+    return new Date(d).toLocaleDateString('ko-KR');
+  }
+
+  function formatDateShort(d) {
+    if (!d) return '-';
+    const dt = new Date(d);
+    return `${dt.getMonth() + 1}/${dt.getDate()} ${dt.getHours()}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatDateTime(d) {
+    if (!d) return '-';
+    const dt = new Date(d);
+    return dt.toLocaleString('ko-KR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  const BADGE_MAP = {
+    '대금급등': 'badge-volume',
+    'RSI': 'badge-rsi',
+    'RSI조건': 'badge-rsi',
+    '추세': 'badge-trend',
+    '추세점수': 'badge-trend',
+    '단기모멘텀': 'badge-momentum',
+    '모멘텀': 'badge-momentum',
+    '월봉10선': 'badge-monthly',
+    '월봉10선돌파': 'badge-monthly',
+  };
+
+  function getBadgeClass(signal) {
+    if (!signal) return 'badge-default';
+    for (const [key, cls] of Object.entries(BADGE_MAP)) {
+      if (signal.includes(key)) return cls;
+    }
+    return 'badge-default';
+  }
+
+  // ===== Init =====
+  loadScanStatus();
+})();

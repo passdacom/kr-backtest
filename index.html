@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KR Backtest — 한국주식 백테스팅</title>
+  <link rel="stylesheet" href="/src/styles.css">
+</head>
+<body class="dark">
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <!-- Header -->
+  <header class="header">
+    <div class="header-left">
+      <h1>KR Backtest</h1>
+      <span class="subtitle">한국주식 백테스팅</span>
+    </div>
+    <div class="header-right">
+      <div class="scan-status-badge" id="header-scan-status">
+        <span class="dot idle" id="header-scan-dot"></span>
+        <span id="header-scan-text">스캔 대기</span>
+      </div>
+      <button class="theme-toggle" id="theme-toggle" title="테마 전환">🌙</button>
+    </div>
+  </header>
+
+  <!-- Tab Navigation -->
+  <nav class="tab-nav" id="tab-nav">
+    <button class="active" data-tab="scan">스캔현황</button>
+    <button data-tab="analysis">신호분석</button>
+    <button data-tab="events">이벤트목록</button>
+    <button data-tab="patterns">현재패턴</button>
+  </nav>
+
+  <!-- Tab 1: Scan Status -->
+  <div class="tab-content active" id="tab-scan">
+    <div class="card-grid" id="scan-summary-cards">
+      <div class="card summary-card">
+        <div class="label">마지막 스캔</div>
+        <div class="value" id="last-scan-time">-</div>
+      </div>
+      <div class="card summary-card">
+        <div class="label">추적 종목 수</div>
+        <div class="value" id="tracked-symbols-count">0</div>
+      </div>
+      <div class="card summary-card">
+        <div class="label">총 신호 이벤트</div>
+        <div class="value" id="total-events-count">0</div>
+      </div>
+      <div class="card summary-card">
+        <div class="label">누적 OHLCV 행</div>
+        <div class="value" id="total-history-count">0</div>
+      </div>
+    </div>
+    <p style="color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 20px;">
+      ※ 데이터는 <b>KR Stock Scanner</b>(19472) 에서 스캔 실행 시 자동으로 수집됩니다.
+    </p>
+
+    <h3 class="section-title">스캔 이력</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>날짜</th>
+            <th>스캔종목수</th>
+            <th>신호발생수</th>
+            <th>소요시간</th>
+            <th>상태</th>
+          </tr>
+        </thead>
+        <tbody id="scan-history-body">
+          <tr><td colspan="5" class="empty-state"><p>스캔 이력이 없습니다</p></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Tab 3: Signal Analysis -->
+  <div class="tab-content" id="tab-analysis">
+    <div class="period-select-row">
+      <label for="analysis-period" style="font-size:0.85rem; color: var(--text-secondary);">기간:</label>
+      <select id="analysis-period">
+        <option value="all">전체</option>
+        <option value="3m">최근 3개월</option>
+        <option value="6m">최근 6개월</option>
+      </select>
+    </div>
+
+    <h3 class="section-title">신호별 성과</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>신호명</th>
+            <th>발생횟수</th>
+            <th>5일 수익률</th>
+            <th>5일 승률</th>
+            <th>20일 수익률</th>
+            <th>20일 승률</th>
+            <th>60일 수익률</th>
+            <th>60일 승률</th>
+          </tr>
+        </thead>
+        <tbody id="signal-stats-body">
+          <tr><td colspan="8" class="empty-state"><p>데이터를 불러오는 중...</p></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Combo Analysis -->
+    <div class="combo-section">
+      <h3 class="section-title">신호 조합 분석</h3>
+      <div class="combo-checkboxes" id="combo-checkboxes"></div>
+      <button class="btn" id="btn-combo-analyze">조합 분석</button>
+      <div class="combo-result" id="combo-result" style="display:none; margin-top: 16px;"></div>
+    </div>
+
+    <!-- Distribution Chart -->
+    <div class="card" style="margin-top: 24px;">
+      <h3 class="section-title" style="margin-top:0;">수익률 분포</h3>
+      <div id="chart-placeholder" class="empty-state" style="padding: 30px;">
+        <p>신호를 클릭하면 수익률 분포 차트가 표시됩니다</p>
+      </div>
+      <div class="chart-container" id="return-chart-container" style="display:none;">
+        <canvas id="return-chart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 4: Events -->
+  <div class="tab-content" id="tab-events">
+    <div class="filter-bar" id="events-filter">
+      <div class="filter-item">
+        <label>시작일</label>
+        <input type="date" id="filter-date-from">
+      </div>
+      <div class="filter-item">
+        <label>종료일</label>
+        <input type="date" id="filter-date-to">
+      </div>
+      <div class="filter-item">
+        <label>신호</label>
+        <select id="filter-signal">
+          <option value="">전체</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label>종목명</label>
+        <input type="text" id="filter-stock" placeholder="종목명 검색">
+      </div>
+      <div class="filter-item">
+        <label>시장</label>
+        <select id="filter-market">
+          <option value="">전체</option>
+          <option value="KOSPI">KOSPI</option>
+          <option value="KOSDAQ">KOSDAQ</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <button class="btn btn-primary" id="btn-filter-apply">검색</button>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>날짜</th>
+            <th>종목명</th>
+            <th>시장</th>
+            <th>신호</th>
+            <th>종가</th>
+            <th>RSI</th>
+            <th>추세점수</th>
+            <th>모멘텀</th>
+            <th>5일후</th>
+            <th>20일후</th>
+            <th>60일후</th>
+          </tr>
+        </thead>
+        <tbody id="events-body">
+          <tr><td colspan="11" class="empty-state"><p>첫 스캔을 실행하세요</p></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pagination" id="events-pagination"></div>
+  </div>
+
+  <!-- Tab 5: Pattern Match -->
+  <div class="tab-content" id="tab-patterns">
+    <div class="date-picker-row">
+      <label for="pattern-date" style="font-size:0.85rem; color: var(--text-secondary);">날짜:</label>
+      <input type="date" id="pattern-date">
+      <button class="btn btn-primary" id="btn-load-patterns">조회</button>
+    </div>
+    <div class="pattern-grid" id="pattern-grid">
+      <div class="empty-state" style="grid-column: 1 / -1;">
+        <div class="icon">&#128270;</div>
+        <h3>날짜를 선택하세요</h3>
+        <p>해당 날짜의 신호 발생 종목을 조회합니다</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Similar Patterns -->
+  <div class="modal-overlay" id="modal-overlay">
+    <div class="modal" id="modal">
+      <div class="modal-header">
+        <h3 id="modal-title">상세 정보</h3>
+        <button class="modal-close" id="modal-close">&times;</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="/src/app.js"></script>
+</body>
+</html>
