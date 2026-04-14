@@ -10,8 +10,10 @@
     getScanStatus: () => apiFetch('/api/scan/status'),
     getSignalEvents: (params) => apiFetch('/api/signal-events?' + new URLSearchParams(params)),
     getSignalStats: (period) => apiFetch('/api/analysis/signal-stats?period=' + (period || 'all')),
+    getSignalScorecard: (signal, period) => apiFetch(`/api/analysis/signal-scorecard?signal=${encodeURIComponent(signal)}&period=${period || 'all'}`),
     getSimilarNow: (signals, date) => apiFetch('/api/analysis/similar-now?signals=' + encodeURIComponent(signals) + '&date=' + date),
     getSignalReturns: (signal, period) => apiFetch(`/api/signal-returns?signal=${encodeURIComponent(signal)}&period=${period}`),
+    getStockHistory: (symbol) => apiFetch(`/api/stock-history?symbol=${encodeURIComponent(symbol)}`),
   };
 
   async function apiFetch(path, opts = {}) {
@@ -75,6 +77,7 @@
     if (tab === 'analysis') loadSignalStats();
     if (tab === 'events')   loadEvents();
     if (tab === 'patterns') initPatternDate();
+    // guide tab is static, no load needed
   }
 
   // ===== Tab 1: Scan Status =====
@@ -150,26 +153,163 @@
       tbody.innerHTML = '<tr><td colspan="8" class="empty-state"><p>분석할 데이터가 없습니다. 먼저 스캔을 실행하세요.</p></td></tr>';
       return;
     }
-    tbody.innerHTML = stats.map(s => `<tr class="clickable signal-row" data-signal="${esc(s.signal_name || s.name)}">
-      <td><span class="badge ${getBadgeClass(s.signal_name || s.name)}">${esc(s.signal_name || s.name)}</span></td>
-      <td>${formatNumber(s.count || 0)}</td>
-      <td>${formatReturnCell(s.ret_5d_mean, s.ret_5d_std)}</td>
-      <td>${formatWinRate(s.win_5d)}</td>
-      <td>${formatReturnCell(s.ret_20d_mean, s.ret_20d_std)}</td>
-      <td>${formatWinRate(s.win_20d)}</td>
-      <td>${formatReturnCell(s.ret_60d_mean, s.ret_60d_std)}</td>
-      <td>${formatWinRate(s.win_60d)}</td>
-    </tr>`).join('');
+    tbody.innerHTML = stats.map(s => {
+      const name = s.signal_name || s.name || '';
+      const evalCount = s.evaluated_count || 0;
+      const isLowData = evalCount < 10;
+      return `<tr class="clickable signal-row ${isLowData ? 'low-data' : ''}" data-signal="${esc(name)}" title="${isLowData ? '데이터 부족 (10건 미만)' : '클릭하면 상세 스코어카드가 표시됩니다'}">
+        <td><span class="badge ${getBadgeClass(name)}">${esc(name)}</span></td>
+        <td>${formatNumber(s.event_count || 0)}${isLowData ? ' <span class="low-data-mark" title="데이터 부족">⚠</span>' : ''}</td>
+        <td class="${returnClass(s.avg_return_5d)}">${formatPercent(s.avg_return_5d)}</td>
+        <td>${s.win_rate_5d != null ? s.win_rate_5d + '%' : '-'}</td>
+        <td class="${returnClass(s.avg_return_20d)}">${formatPercent(s.avg_return_20d)}</td>
+        <td>${s.win_rate_20d != null ? s.win_rate_20d + '%' : '-'}</td>
+        <td class="${returnClass(s.avg_return_60d)}">${formatPercent(s.avg_return_60d)}</td>
+        <td>${s.win_rate_60d != null ? s.win_rate_60d + '%' : '-'}</td>
+      </tr>`;
+    }).join('');
 
-    // Click handler for rows
+    // Click handler: show scorecard
     tbody.querySelectorAll('.signal-row').forEach(row => {
       row.addEventListener('click', () => {
         tbody.querySelectorAll('.signal-row').forEach(r => r.classList.remove('selected'));
         row.classList.add('selected');
-        loadReturnDistribution(row.dataset.signal);
+        loadScorecard(row.dataset.signal);
       });
     });
   }
+
+  async function loadScorecard(signalName) {
+    const period = analysisPeriod.value;
+    const panel = document.getElementById('scorecard-panel');
+    const body  = document.getElementById('scorecard-body');
+    const title = document.getElementById('scorecard-signal-name');
+
+    title.innerHTML = `<span class="badge ${getBadgeClass(signalName)}">${esc(signalName)}</span> 신호 상세 분석`;
+    body.innerHTML = '<div class="loading-spinner"></div>';
+    panel.style.display = 'block';
+
+    try {
+      const data = await API.getSignalScorecard(signalName, period);
+      renderScorecard(data);
+      // Also render distribution chart from scorecard data
+      renderDistributionFromBuckets(data.distribution_20d, signalName);
+    } catch (e) {
+      body.innerHTML = `<p class="error-msg">로딩 실패: ${esc(e.message)}</p>`;
+    }
+  }
+
+  function renderScorecard(d) {
+    const body = document.getElementById('scorecard-body');
+    const evalCount = d.evaluated_count || 0;
+    const totalCount = d.total_count || 0;
+    const dataWarning = evalCount < 30
+      ? `<div class="scorecard-warning">⚠️ 수익률 계산 완료 ${evalCount}건 — 30건 이상 쌓여야 통계적으로 신뢰할 수 있습니다.</div>`
+      : '';
+
+    function statBox(label, ret, winRate, maxGain, maxLoss) {
+      const rr = (ret != null && maxLoss != null && maxLoss < 0)
+        ? Math.abs(ret / maxLoss).toFixed(2) : null;
+      return `<div class="sc-stat-box">
+        <div class="sc-period">${label}</div>
+        <div class="sc-metrics">
+          <div class="sc-metric">
+            <div class="sc-metric-label">평균수익</div>
+            <div class="sc-metric-value ${returnClass(ret)}">${formatPercent(ret)}</div>
+          </div>
+          <div class="sc-metric">
+            <div class="sc-metric-label">승률</div>
+            <div class="sc-metric-value ${winRate >= 60 ? 'positive' : winRate >= 50 ? '' : 'negative'}">${winRate != null ? winRate + '%' : '-'}</div>
+          </div>
+          <div class="sc-metric">
+            <div class="sc-metric-label">평균최대이익</div>
+            <div class="sc-metric-value positive">${formatPercent(maxGain)}</div>
+          </div>
+          <div class="sc-metric">
+            <div class="sc-metric-label">평균최대손실(MDD)</div>
+            <div class="sc-metric-value negative">${formatPercent(maxLoss)}</div>
+          </div>
+          ${rr ? `<div class="sc-metric">
+            <div class="sc-metric-label">손익비</div>
+            <div class="sc-metric-value ${rr >= 2 ? 'positive' : rr >= 1 ? '' : 'negative'}">${rr}:1</div>
+          </div>` : ''}
+        </div>
+      </div>`;
+    }
+
+    const s5  = d.stats_5d  || {};
+    const s20 = d.stats_20d || {};
+    const s60 = d.stats_60d || {};
+
+    // Recent events table
+    const recent = (d.recent_events || []).slice(0, 5);
+    const recentHtml = recent.length ? `
+      <div class="sc-recent">
+        <div class="sc-section-title">최근 발생 이력</div>
+        <table class="sc-table">
+          <thead><tr><th>날짜</th><th>종목</th><th>종가</th><th>20일후</th></tr></thead>
+          <tbody>${recent.map(e => `<tr>
+            <td>${e.scan_date || '-'}</td>
+            <td>${esc(e.name || e.symbol || '-')}</td>
+            <td>${formatNumber(e.price_close || 0)}</td>
+            <td class="${returnClass(e.return_20d)}">${formatPercent(e.return_20d)}</td>
+          </tr>`).join('')}</tbody>
+        </table>
+      </div>` : '';
+
+    body.innerHTML = `
+      ${dataWarning}
+      <div class="sc-summary">총 ${totalCount}회 발생 / 수익률 계산 완료: ${evalCount}건</div>
+      <div class="sc-stat-row">
+        ${statBox('5일', s5.avg_return, s5.win_rate, s5.avg_max_gain, s5.avg_max_loss)}
+        ${statBox('20일', s20.avg_return, s20.win_rate, s20.avg_max_gain, s20.avg_max_loss)}
+        ${statBox('60일', s60.avg_return, s60.win_rate, s60.avg_max_gain, s60.avg_max_loss)}
+      </div>
+      ${recentHtml}
+    `;
+  }
+
+  function renderDistributionFromBuckets(buckets, label) {
+    if (!buckets || !buckets.length) return;
+    document.getElementById('chart-placeholder').style.display = 'none';
+    document.getElementById('return-chart-container').style.display = 'block';
+    if (returnChart) returnChart.destroy();
+
+    const isDark = document.body.classList.contains('dark');
+    const gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    const textColor = isDark ? '#94a3b8' : '#64748b';
+
+    const ctx = document.getElementById('return-chart').getContext('2d');
+    returnChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: buckets.map(b => b.label),
+        datasets: [{
+          label: `${label} 20일 수익률 분포`,
+          data: buckets.map(b => b.count),
+          backgroundColor: buckets.map(b =>
+            b.label.startsWith('-') || b.label.startsWith('<')
+              ? 'rgba(239,68,68,0.6)' : 'rgba(16,185,129,0.6)'
+          ),
+          borderRadius: 3,
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: i => `${i.raw}건` } } },
+        scales: {
+          x: { ticks: { color: textColor }, grid: { color: gridColor } },
+          y: { ticks: { color: textColor }, grid: { color: gridColor } }
+        }
+      }
+    });
+  }
+
+  // Scorecard close button
+  document.getElementById('scorecard-close').addEventListener('click', () => {
+    document.getElementById('scorecard-panel').style.display = 'none';
+    document.querySelectorAll('.signal-row.selected').forEach(r => r.classList.remove('selected'));
+  });
 
   async function loadReturnDistribution(signalName) {
     const period = analysisPeriod.value;
@@ -337,9 +477,9 @@
       tbody.innerHTML = '<tr><td colspan="11" class="empty-state"><p>해당 조건의 이벤트가 없습니다</p></td></tr>';
       return;
     }
-    tbody.innerHTML = events.map(ev => `<tr class="clickable" data-event='${JSON.stringify({ name: ev.name, code: ev.symbol })}'>
+    tbody.innerHTML = events.map(ev => `<tr>
       <td>${formatDate(ev.scan_date)}</td>
-      <td>${esc(ev.name || '-')}</td>
+      <td><button class="stock-link" data-symbol="${esc(ev.symbol)}" data-name="${esc(ev.name || '')}">${esc(ev.name || '-')}</button></td>
       <td>${esc(ev.market || '-')}</td>
       <td>${(ev.signals || []).map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join(' ')}</td>
       <td>${formatNumber(ev.price_close || 0)}</td>
@@ -350,6 +490,11 @@
       <td class="${returnClass(ev.return_20d)}">${formatPercent(ev.return_20d)}</td>
       <td class="${returnClass(ev.return_60d)}">${formatPercent(ev.return_60d)}</td>
     </tr>`).join('');
+
+    // Stock name click → show stock history
+    tbody.querySelectorAll('.stock-link').forEach(btn => {
+      btn.addEventListener('click', () => loadStockHistory(btn.dataset.symbol, btn.dataset.name));
+    });
   }
 
   function renderPagination(total) {
@@ -418,23 +563,71 @@
     }
 
     grid.innerHTML = events.map(ev => `<div class="pattern-card">
-      <div class="stock-name">${esc(ev.name || '-')}</div>
-      <div class="stock-market">${esc(ev.market || '-')}</div>
+      <div class="pattern-card-header">
+        <button class="stock-link" data-symbol="${esc(ev.symbol)}" data-name="${esc(ev.name || '')}">${esc(ev.name || '-')}</button>
+        <span class="stock-market-badge">${esc(ev.market || '-')}</span>
+      </div>
       <div class="badges">${(ev.signals || []).map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join('')}</div>
       <div class="metrics">
         <div><div class="metric-label">RSI</div><div class="metric-value">${ev.rsi14 != null ? ev.rsi14.toFixed(0) : '-'}</div></div>
         <div><div class="metric-label">추세점수</div><div class="metric-value">${ev.trend_score != null ? ev.trend_score.toFixed(0) : '-'}</div></div>
         <div><div class="metric-label">모멘텀</div><div class="metric-value">${ev.momentum_score != null ? ev.momentum_score.toFixed(0) : '-'}</div></div>
+        <div><div class="metric-label">종가</div><div class="metric-value">${formatNumber(ev.price_close)}</div></div>
       </div>
-      <button class="btn btn-similar" data-signals="${esc((ev.signals || []).join(','))}" data-date="${esc(ev.scan_date || '')}">과거 유사패턴 보기</button>
+      <div class="pattern-card-actions">
+        <button class="btn btn-stock-history" data-symbol="${esc(ev.symbol)}" data-name="${esc(ev.name || '')}">이 종목 신호 이력</button>
+        <button class="btn btn-similar" data-signals="${esc((ev.signals || []).join(','))}" data-date="${esc(ev.scan_date || '')}">유사패턴 보기</button>
+      </div>
     </div>`).join('');
 
+    // Stock history buttons
+    grid.querySelectorAll('.btn-stock-history, .stock-link').forEach(btn => {
+      btn.addEventListener('click', () => loadStockHistory(btn.dataset.symbol, btn.dataset.name));
+    });
     // Similar pattern buttons
     grid.querySelectorAll('.btn-similar').forEach(btn => {
       btn.addEventListener('click', () => {
         showSimilarPatterns(btn.dataset.signals, btn.dataset.date);
       });
     });
+  }
+
+  async function loadStockHistory(symbol, name) {
+    openModal(`${name || symbol} — 신호 이력`, '<div style="text-align:center;padding:20px;"><div class="spinner"></div><p style="margin-top:8px;">불러오는 중...</p></div>');
+    try {
+      const data = await API.getStockHistory(symbol);
+      const events = data.events || [];
+      const evalCount = data.evaluated_count || 0;
+      const totalCount = data.total_events || 0;
+
+      const summaryHtml = `
+        <div class="stock-history-summary">
+          <span>총 신호 발생: <b>${totalCount}회</b></span>
+          <span>수익률 계산 완료: <b>${evalCount}건</b></span>
+          ${data.avg_return_20d != null ? `<span>20일 평균수익: <b class="${returnClass(data.avg_return_20d)}">${formatPercent(data.avg_return_20d)}</b></span>` : ''}
+          ${data.win_rate_20d  != null ? `<span>20일 승률: <b>${data.win_rate_20d}%</b></span>` : ''}
+        </div>`;
+
+      const tableHtml = events.length ? `
+        <div class="table-wrap" style="max-height:400px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>날짜</th><th>신호</th><th>종가</th><th>RSI</th><th>5일후</th><th>20일후</th><th>60일후</th></tr></thead>
+            <tbody>${events.map(e => `<tr>
+              <td>${e.scan_date || '-'}</td>
+              <td>${(e.signals || []).map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join(' ')}</td>
+              <td>${formatNumber(e.price_close)}</td>
+              <td>${e.rsi14 != null ? e.rsi14.toFixed(0) : '-'}</td>
+              <td class="${returnClass(e.return_5d)}">${formatPercent(e.return_5d)}</td>
+              <td class="${returnClass(e.return_20d)}">${formatPercent(e.return_20d)}</td>
+              <td class="${returnClass(e.return_60d)}">${formatPercent(e.return_60d)}</td>
+            </tr>`).join('')}</tbody>
+          </table>
+        </div>` : '<p class="empty-state">신호 이력 없음</p>';
+
+      document.getElementById('modal-body').innerHTML = summaryHtml + tableHtml;
+    } catch (e) {
+      document.getElementById('modal-body').innerHTML = `<p style="color:var(--accent-red);">조회 실패: ${esc(e.message)}</p>`;
+    }
   }
 
   async function showSimilarPatterns(signalsStr, date) {

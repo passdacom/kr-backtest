@@ -32,6 +32,7 @@
     <button data-tab="analysis">신호분석</button>
     <button data-tab="events">이벤트목록</button>
     <button data-tab="patterns">현재패턴</button>
+    <button data-tab="guide">활용가이드</button>
   </nav>
 
   <!-- Tab 1: Scan Status -->
@@ -107,6 +108,15 @@
           <tr><td colspan="8" class="empty-state"><p>데이터를 불러오는 중...</p></td></tr>
         </tbody>
       </table>
+    </div>
+
+    <!-- Signal Scorecard Panel -->
+    <div class="scorecard-panel" id="scorecard-panel" style="display:none;">
+      <div class="scorecard-header">
+        <span id="scorecard-signal-name"></span>
+        <button class="scorecard-close" id="scorecard-close">&times;</button>
+      </div>
+      <div id="scorecard-body"></div>
     </div>
 
     <!-- Combo Analysis -->
@@ -201,6 +211,104 @@
         <h3>날짜를 선택하세요</h3>
         <p>해당 날짜의 신호 발생 종목을 조회합니다</p>
       </div>
+    </div>
+  </div>
+
+  <!-- Tab 6: Guide -->
+  <div class="tab-content" id="tab-guide">
+    <div class="guide-container">
+
+      <div class="guide-hero">
+        <h2>KR Backtest 활용 가이드</h2>
+        <p>이 앱은 <b>KR Stock Scanner</b>가 스캔한 신호 데이터를 누적해, 각 신호가 과거에 얼마나 유효했는지를 검증합니다.<br>데이터가 쌓일수록 분석의 신뢰도가 높아집니다.</p>
+      </div>
+
+      <div class="guide-warning">
+        <strong>⚠️ 주의사항</strong>
+        신호별로 최소 <b>30회 이상</b> 발생 기록이 있어야 통계적으로 의미가 있습니다. 데이터가 적을 때는 참고용으로만 활용하세요. 이 앱은 투자 조언을 제공하지 않으며, 모든 투자 결정은 본인 책임입니다.
+      </div>
+
+      <div class="guide-section">
+        <h3>📊 스캔현황</h3>
+        <p><b>언제 데이터가 쌓이나요?</b><br>KR Stock Scanner에서 "투자 종목 검색" 버튼을 누를 때마다 자동으로 저장됩니다. 장 마감 후(15:30 이후) 매일 한 번씩 스캔하는 것을 권장합니다.</p>
+        <ul>
+          <li><b>추적 종목 수</b>: 지금까지 OHLCV 가격 데이터가 쌓인 종목 수</li>
+          <li><b>총 신호 이벤트</b>: 신호가 발생해 기록된 종목×날짜 건수</li>
+          <li><b>누적 OHLCV 행</b>: 저장된 일별 가격 데이터 총 건수</li>
+        </ul>
+      </div>
+
+      <div class="guide-section">
+        <h3>📈 신호분석 — 핵심 기능</h3>
+        <p>각 신호(RSI반등, 대금급등 등)가 <b>과거에 얼마나 잘 맞았는지</b>를 보여줍니다.</p>
+        <div class="guide-table-wrap">
+          <table class="guide-table">
+            <thead><tr><th>지표</th><th>의미</th><th>어떻게 활용하나</th></tr></thead>
+            <tbody>
+              <tr><td>발생횟수</td><td>과거 이 신호가 발생한 총 횟수</td><td>30회 미만이면 신뢰도 낮음</td></tr>
+              <tr><td>평균수익률</td><td>신호 발생 후 N일째 종가 기준 평균 수익</td><td>+3% 이상이면 양호</td></tr>
+              <tr><td>승률</td><td>수익이 난 비율 (양수 수익률 비율)</td><td>60% 이상이면 양호</td></tr>
+              <tr><td>평균최대이익</td><td>N일 내 최고점까지의 평균 상승폭</td><td>목표가 설정 참고</td></tr>
+              <tr><td>평균최대손실</td><td>N일 내 최저점까지의 평균 하락폭 (MDD)</td><td>손절가 설정 참고</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="margin-top:12px;"><b>신호 행을 클릭</b>하면 상세 스코어카드가 펼쳐집니다. 수익률 분포 히스토그램과 최근 발생 이력을 확인할 수 있습니다.</p>
+        <div class="guide-tip">
+          <b>💡 좋은 신호의 기준 (예시)</b><br>
+          20일 승률 ≥ 60% AND 20일 평균수익 ≥ +3% AND 평균최대손실 ≥ -5% (손실이 크지 않음)<br>
+          → 이런 신호는 실전 투자 검토 가능
+        </div>
+      </div>
+
+      <div class="guide-section">
+        <h3>📋 이벤트목록</h3>
+        <p>날짜별·신호별·종목별로 실제 발생한 신호들을 검색합니다.</p>
+        <ul>
+          <li><b>종목명 클릭</b> → 해당 종목에서 과거에 신호가 몇 번 났고, 그때마다 결과가 어땠는지 이력 조회</li>
+          <li><b>5/20/60일후 수익률</b>: 신호 발생 후 실제 주가 변화. 아직 비어 있으면 아직 해당 일수가 지나지 않은 것</li>
+        </ul>
+        <div class="guide-tip">
+          <b>💡 활용 팁</b><br>
+          특정 종목이 관심 있다면 종목명으로 검색해 "이 종목은 RSI 신호에 잘 반응하는지" 확인해 보세요.
+        </div>
+      </div>
+
+      <div class="guide-section">
+        <h3>🔍 현재패턴</h3>
+        <p>특정 날짜에 어떤 종목에 신호가 발생했는지 조회합니다.</p>
+        <ul>
+          <li>오늘 날짜로 조회하면 최신 스캔 결과를 확인할 수 있습니다</li>
+          <li><b>과거 유사패턴 보기</b>: 같은 신호 조합이 과거에 발생했을 때의 사례를 보여줍니다</li>
+        </ul>
+      </div>
+
+      <div class="guide-section">
+        <h3>⚖️ 손익비(Risk/Reward) 이해하기</h3>
+        <p>투자에서 가장 중요한 개념 중 하나입니다.</p>
+        <div class="guide-rr">
+          <div class="rr-box good">
+            <div class="rr-title">좋은 손익비</div>
+            <div class="rr-example">평균수익 +6%<br>평균최대손실 -3%<br>→ 손익비 2:1 ✓</div>
+          </div>
+          <div class="rr-box bad">
+            <div class="rr-title">나쁜 손익비</div>
+            <div class="rr-example">평균수익 +3%<br>평균최대손실 -8%<br>→ 손익비 0.4:1 ✗</div>
+          </div>
+        </div>
+        <p>승률이 50%여도 손익비가 2:1이면 장기적으로 수익이 납니다.<br>승률이 60%여도 손익비가 0.5:1이면 장기적으로 손실입니다.</p>
+      </div>
+
+      <div class="guide-section">
+        <h3>🗓️ 데이터 수집 권장 루틴</h3>
+        <ol>
+          <li>장 마감 후(오후 4시경) KR Stock Scanner에서 스캔 실행</li>
+          <li>매일 꾸준히 → 3개월 후부터 5일 수익률, 6개월 후부터 20일 수익률 데이터 의미 있어짐</li>
+          <li>신호별 30회 이상 쌓이면 신호분석 탭에서 통계 확인</li>
+          <li>승률/손익비 기준 충족하는 신호만 실전 투자 검토</li>
+        </ol>
+      </div>
+
     </div>
   </div>
 

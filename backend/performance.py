@@ -42,13 +42,12 @@ def calculate_forward_return(
     return round(((target_close / entry_close) - 1.0) * 100.0, 4)
 
 
-def calculate_max_gain_loss_20d(
+def calculate_max_gain_loss(
     price_history: list[dict[str, Any]],
     entry_date: str,
+    n_days: int,
 ) -> tuple[float | None, float | None]:
-    """
-    Calculate max gain and max loss within 20 trading days from entry_date.
-    """
+    """Max gain and max loss within n trading days from entry_date."""
     entry_idx = None
     for i, row in enumerate(price_history):
         if row.get("date", "") >= entry_date:
@@ -62,13 +61,12 @@ def calculate_max_gain_loss_20d(
     if entry_close is None or entry_close <= 0:
         return None, None
 
-    end_idx = min(entry_idx + 20, len(price_history) - 1)
+    end_idx = min(entry_idx + n_days, len(price_history) - 1)
     if end_idx <= entry_idx:
         return None, None
 
     max_gain = None
     max_loss = None
-
     for i in range(entry_idx + 1, end_idx + 1):
         close = price_history[i].get("close")
         if close is None:
@@ -79,12 +77,8 @@ def calculate_max_gain_loss_20d(
         if max_loss is None or ret < max_loss:
             max_loss = ret
 
-    if max_gain is not None:
-        max_gain = round(max_gain, 4)
-    if max_loss is not None:
-        max_loss = round(max_loss, 4)
-
-    return max_gain, max_loss
+    return (round(max_gain, 4) if max_gain is not None else None,
+            round(max_loss, 4) if max_loss is not None else None)
 
 
 def update_all_returns() -> int:
@@ -104,15 +98,20 @@ def update_all_returns() -> int:
             continue
 
         returns: dict[str, Any] = {
-            "return_5d": calculate_forward_return(history, scan_date, 5),
+            "return_5d":  calculate_forward_return(history, scan_date, 5),
             "return_10d": calculate_forward_return(history, scan_date, 10),
             "return_20d": calculate_forward_return(history, scan_date, 20),
             "return_60d": calculate_forward_return(history, scan_date, 60),
         }
 
-        max_gain, max_loss = calculate_max_gain_loss_20d(history, scan_date)
-        returns["max_gain_20d"] = max_gain
-        returns["max_loss_20d"] = max_loss
+        g5,  l5  = calculate_max_gain_loss(history, scan_date, 5)
+        g20, l20 = calculate_max_gain_loss(history, scan_date, 20)
+        g60, l60 = calculate_max_gain_loss(history, scan_date, 60)
+        returns.update({
+            "max_gain_5d": g5,  "max_loss_5d": l5,
+            "max_gain_20d": g20, "max_loss_20d": l20,
+            "max_gain_60d": g60, "max_loss_60d": l60,
+        })
 
         update_signal_returns(event["id"], returns)
         updated += 1

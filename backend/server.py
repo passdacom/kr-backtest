@@ -18,6 +18,8 @@ sys.path.insert(0, BASE_DIR)
 from backend.db import (
     get_signal_events,
     get_signal_stats,
+    get_signal_scorecard,
+    get_stock_signal_history,
     get_conn,
 )
 
@@ -37,12 +39,14 @@ class Handler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
 
         routes = {
-            "/api/scan-runs":            self.handle_scan_runs,
-            "/api/scan/status":          self.handle_scan_status,
-            "/api/signal-events":        self.handle_signal_events,
-            "/api/signal-returns":        self.handle_signal_returns,
-            "/api/analysis/signal-stats": self.handle_signal_stats,
-            "/api/analysis/similar-now":  self.handle_similar_now,
+            "/api/scan-runs":               self.handle_scan_runs,
+            "/api/scan/status":             self.handle_scan_status,
+            "/api/signal-events":           self.handle_signal_events,
+            "/api/signal-returns":          self.handle_signal_returns,
+            "/api/analysis/signal-stats":   self.handle_signal_stats,
+            "/api/analysis/signal-scorecard": self.handle_signal_scorecard,
+            "/api/analysis/similar-now":    self.handle_similar_now,
+            "/api/stock-history":           self.handle_stock_history,
         }
 
         if path in routes:
@@ -176,7 +180,23 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def handle_signal_stats(self, params: dict) -> None:
-        self.send_json(get_signal_stats())
+        period = params.get("period", [None])[0]
+        self.send_json(get_signal_stats(period=period))
+
+    def handle_signal_scorecard(self, params: dict) -> None:
+        signal_name = params.get("signal", [None])[0]
+        period      = params.get("period", [None])[0]
+        if not signal_name:
+            self.send_json({"error": "signal parameter required"}, 400)
+            return
+        self.send_json(get_signal_scorecard(signal_name, period=period))
+
+    def handle_stock_history(self, params: dict) -> None:
+        symbol = params.get("symbol", [None])[0]
+        if not symbol:
+            self.send_json({"error": "symbol parameter required"}, 400)
+            return
+        self.send_json(get_stock_signal_history(symbol))
 
     def handle_similar_now(self, params: dict) -> None:
         target_date = params.get("date", [None])[0]
