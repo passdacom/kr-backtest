@@ -11,6 +11,7 @@
     getSignalEvents: (params) => apiFetch('/api/signal-events?' + new URLSearchParams(params)),
     getSignalStats: (period) => apiFetch('/api/analysis/signal-stats?period=' + (period || 'all')),
     getSignalScorecard: (signal, period) => apiFetch(`/api/analysis/signal-scorecard?signal=${encodeURIComponent(signal)}&period=${period || 'all'}`),
+    getPricePath: (signal, period) => apiFetch(`/api/analysis/price-path?signal=${encodeURIComponent(signal)}&period=${period || 'all'}`),
     getSimilarNow: (signals, date) => apiFetch('/api/analysis/similar-now?signals=' + encodeURIComponent(signals) + '&date=' + date),
     getSignalReturns: (signal, period) => apiFetch(`/api/signal-returns?signal=${encodeURIComponent(signal)}&period=${period}`),
     getStockHistory: (symbol) => apiFetch(`/api/stock-history?symbol=${encodeURIComponent(symbol)}`),
@@ -150,7 +151,7 @@
   function renderSignalStatsTable(stats) {
     const tbody = document.getElementById('signal-stats-body');
     if (!stats.length) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty-state"><p>분석할 데이터가 없습니다. 먼저 스캔을 실행하세요.</p></td></tr>';
+      tbody.innerHTML = '<tr><td colspan="12" class="empty-state"><p>분석할 데이터가 없습니다. 먼저 스캔을 실행하세요.</p></td></tr>';
       return;
     }
     tbody.innerHTML = stats.map(s => {
@@ -160,8 +161,12 @@
       return `<tr class="clickable signal-row ${isLowData ? 'low-data' : ''}" data-signal="${esc(name)}" title="${isLowData ? '데이터 부족 (10건 미만)' : '클릭하면 상세 스코어카드가 표시됩니다'}">
         <td><span class="badge ${getBadgeClass(name)}">${esc(name)}</span></td>
         <td>${formatNumber(s.event_count || 0)}${isLowData ? ' <span class="low-data-mark" title="데이터 부족">⚠</span>' : ''}</td>
+        <td class="${returnClass(s.avg_return_3d)}">${formatPercent(s.avg_return_3d)}</td>
+        <td>${s.win_rate_3d  != null ? s.win_rate_3d  + '%' : '-'}</td>
         <td class="${returnClass(s.avg_return_5d)}">${formatPercent(s.avg_return_5d)}</td>
-        <td>${s.win_rate_5d != null ? s.win_rate_5d + '%' : '-'}</td>
+        <td>${s.win_rate_5d  != null ? s.win_rate_5d  + '%' : '-'}</td>
+        <td class="${returnClass(s.avg_return_10d)}">${formatPercent(s.avg_return_10d)}</td>
+        <td>${s.win_rate_10d != null ? s.win_rate_10d + '%' : '-'}</td>
         <td class="${returnClass(s.avg_return_20d)}">${formatPercent(s.avg_return_20d)}</td>
         <td>${s.win_rate_20d != null ? s.win_rate_20d + '%' : '-'}</td>
         <td class="${returnClass(s.avg_return_60d)}">${formatPercent(s.avg_return_60d)}</td>
@@ -190,10 +195,13 @@
     panel.style.display = 'block';
 
     try {
-      const data = await API.getSignalScorecard(signalName, period);
-      renderScorecard(data);
-      // Also render distribution chart from scorecard data
-      renderDistributionFromBuckets(data.distribution_20d, signalName);
+      const [scorecard, pricePath] = await Promise.all([
+        API.getSignalScorecard(signalName, period),
+        API.getPricePath(signalName, period),
+      ]);
+      renderScorecard(scorecard);
+      renderDistributionFromBuckets(scorecard.distribution_20d, signalName);
+      renderPricePath(pricePath);
     } catch (e) {
       body.innerHTML = `<p class="error-msg">로딩 실패: ${esc(e.message)}</p>`;
     }
@@ -237,7 +245,9 @@
       </div>`;
     }
 
+    const s3  = d.stats_3d  || {};
     const s5  = d.stats_5d  || {};
+    const s10 = d.stats_10d || {};
     const s20 = d.stats_20d || {};
     const s60 = d.stats_60d || {};
 
@@ -261,7 +271,9 @@
       ${dataWarning}
       <div class="sc-summary">총 ${totalCount}회 발생 / 수익률 계산 완료: ${evalCount}건</div>
       <div class="sc-stat-row">
-        ${statBox('5일', s5.avg_return, s5.win_rate, s5.avg_max_gain, s5.avg_max_loss)}
+        ${statBox('3일',  s3.avg_return,  s3.win_rate,  s3.avg_max_gain,  s3.avg_max_loss)}
+        ${statBox('5일',  s5.avg_return,  s5.win_rate,  s5.avg_max_gain,  s5.avg_max_loss)}
+        ${statBox('10일', s10.avg_return, s10.win_rate, s10.avg_max_gain, s10.avg_max_loss)}
         ${statBox('20일', s20.avg_return, s20.win_rate, s20.avg_max_gain, s20.avg_max_loss)}
         ${statBox('60일', s60.avg_return, s60.win_rate, s60.avg_max_gain, s60.avg_max_loss)}
       </div>
@@ -305,9 +317,216 @@
     });
   }
 
+  let pricePathChart = null;
+  let modalPriceChart = null;
+
+  function renderPricePath(data) {
+    const section = document.getElementById('price-path-section');
+    const meta    = document.getElementById('price-path-meta');
+
+    if (!data || !data.path_count || data.path_count < 2) {
+      section.style.display = 'none';
+      return;
+    }
+
+    section.style.display = 'block';
+    meta.textContent = `${data.path_count}개 발생 사례의 평균 가격 흐름 (0% = 신호 발생일)`;
+
+    const points  = data.data || [];
+    const labels  = points.map(p => (p.day >= 0 ? '+' : '') + p.day + '일');
+    const avgLine = points.map(p => p.avg);
+    const q25     = points.map(p => p.q25);
+    const q75     = points.map(p => p.q75);
+    const zeroIdx = points.findIndex(p => p.day === 0);
+
+    if (pricePathChart) pricePathChart.destroy();
+
+    const isDark   = document.body.classList.contains('dark');
+    const gridClr  = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    const textClr  = isDark ? '#94a3b8' : '#64748b';
+    const ctx = document.getElementById('price-path-chart').getContext('2d');
+
+    pricePathChart = new Chart(ctx, {
+      data: {
+        labels,
+        datasets: [
+          {
+            type: 'line',
+            label: '75% 구간 상단',
+            data: q75,
+            borderColor: 'transparent',
+            backgroundColor: 'rgba(59,130,246,0.12)',
+            fill: '+1',
+            pointRadius: 0,
+            tension: 0.3,
+          },
+          {
+            type: 'line',
+            label: '25% 구간 하단',
+            data: q25,
+            borderColor: 'transparent',
+            backgroundColor: 'rgba(59,130,246,0.12)',
+            fill: false,
+            pointRadius: 0,
+            tension: 0.3,
+          },
+          {
+            type: 'line',
+            label: '평균 수익률',
+            data: avgLine,
+            borderColor: 'rgba(59,130,246,0.9)',
+            backgroundColor: 'transparent',
+            borderWidth: 2,
+            pointRadius: (ctx) => ctx.dataIndex === zeroIdx ? 5 : 3,
+            pointBackgroundColor: avgLine.map((v, i) =>
+              i === zeroIdx ? '#f59e0b' : (v >= 0 ? '#10b981' : '#ef4444')
+            ),
+            tension: 0.3,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (item) => {
+                if (item.datasetIndex !== 2) return null;
+                const v = item.raw;
+                return v != null ? (v >= 0 ? '+' : '') + v.toFixed(2) + '%' : '-';
+              },
+              afterBody: (items) => {
+                const pt = points[items[0]?.dataIndex];
+                if (!pt) return [];
+                const lines = [`샘플 수: ${pt.count}건`];
+                if (pt.q25 != null) lines.push(`하위 25%: ${pt.q25 >= 0 ? '+' : ''}${pt.q25.toFixed(2)}%`);
+                if (pt.q75 != null) lines.push(`상위 75%: ${pt.q75 >= 0 ? '+' : ''}${pt.q75.toFixed(2)}%`);
+                return lines;
+              }
+            }
+          },
+          annotation: undefined,
+        },
+        scales: {
+          x: { ticks: { color: textClr, font: { size: 11 } }, grid: { color: gridClr } },
+          y: {
+            ticks: {
+              color: textClr,
+              callback: (v) => (v >= 0 ? '+' : '') + v.toFixed(1) + '%'
+            },
+            grid: { color: gridClr },
+          }
+        }
+      }
+    });
+
+    // 0% 기준선 플러그인으로 수동 표시
+    Chart.register({
+      id: 'zeroLine',
+      afterDraw(chart) {
+        const yScale = chart.scales.y;
+        if (!yScale) return;
+        const y = yScale.getPixelForValue(0);
+        const ctx2 = chart.ctx;
+        ctx2.save();
+        ctx2.beginPath();
+        ctx2.moveTo(chart.chartArea.left, y);
+        ctx2.lineTo(chart.chartArea.right, y);
+        ctx2.strokeStyle = isDark ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.2)';
+        ctx2.lineWidth = 1;
+        ctx2.setLineDash([4, 4]);
+        ctx2.stroke();
+        ctx2.restore();
+      }
+    });
+  }
+
+  function renderModalPriceChart(history, scanDate, title) {
+    const section = document.getElementById('modal-chart-section');
+    const titleEl = document.getElementById('modal-chart-title');
+
+    if (!history || history.length < 3) {
+      section.style.display = 'none';
+      return;
+    }
+
+    // 신호 발생일 전후 ±25 거래일 데이터
+    const entryIdx = history.findIndex(r => r.date >= scanDate);
+    if (entryIdx < 0) { section.style.display = 'none'; return; }
+    const entryClose = history[entryIdx]?.close;
+    if (!entryClose) { section.style.display = 'none'; return; }
+
+    const start = Math.max(0, entryIdx - 20);
+    const end   = Math.min(history.length - 1, entryIdx + 60);
+    const slice = history.slice(start, end + 1);
+    const signalRelIdx = entryIdx - start;
+
+    const labels = slice.map(r => r.date.slice(5));  // MM-DD
+    const prices = slice.map(r => r.close);
+    const returns = slice.map(r => r.close ? parseFloat(((r.close / entryClose - 1) * 100).toFixed(2)) : null);
+
+    section.style.display = 'block';
+    titleEl.textContent = title;
+
+    if (modalPriceChart) modalPriceChart.destroy();
+
+    const isDark  = document.body.classList.contains('dark');
+    const gridClr = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    const textClr = isDark ? '#94a3b8' : '#64748b';
+    const ctx = document.getElementById('modal-price-chart').getContext('2d');
+
+    modalPriceChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [{
+          label: '종가',
+          data: prices,
+          borderColor: slice.map((_, i) =>
+            i < signalRelIdx ? 'rgba(148,163,184,0.7)' : (prices[i] >= entryClose ? '#10b981' : '#ef4444')
+          ),
+          borderWidth: 1.5,
+          pointRadius: (ctx) => ctx.dataIndex === signalRelIdx ? 6 : 0,
+          pointBackgroundColor: '#f59e0b',
+          segment: {
+            borderColor: (ctx) =>
+              ctx.p0DataIndex < signalRelIdx ? 'rgba(148,163,184,0.6)' :
+              (prices[ctx.p1DataIndex] >= entryClose ? '#10b981' : '#ef4444'),
+          },
+          tension: 0.2,
+          fill: false,
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (item) => {
+                const ret = returns[item.dataIndex];
+                return `${formatNumber(item.raw)} (${ret >= 0 ? '+' : ''}${ret}%)`;
+              }
+            }
+          }
+        },
+        scales: {
+          x: { ticks: { color: textClr, maxTicksLimit: 10, font: { size: 10 } }, grid: { color: gridClr } },
+          y: { ticks: { color: textClr, callback: (v) => formatNumber(v) }, grid: { color: gridClr } }
+        }
+      }
+    });
+  }
+
   // Scorecard close button
   document.getElementById('scorecard-close').addEventListener('click', () => {
     document.getElementById('scorecard-panel').style.display = 'none';
+    document.getElementById('price-path-section').style.display = 'none';
+    if (pricePathChart) { pricePathChart.destroy(); pricePathChart = null; }
     document.querySelectorAll('.signal-row.selected').forEach(r => r.classList.remove('selected'));
   });
 
@@ -609,22 +828,41 @@
         </div>`;
 
       const tableHtml = events.length ? `
-        <div class="table-wrap" style="max-height:400px;overflow-y:auto;">
+        <div class="table-wrap" style="max-height:320px;overflow-y:auto;">
           <table>
-            <thead><tr><th>날짜</th><th>신호</th><th>종가</th><th>RSI</th><th>5일후</th><th>20일후</th><th>60일후</th></tr></thead>
-            <tbody>${events.map(e => `<tr>
+            <thead><tr><th>날짜</th><th>신호</th><th>종가</th><th>RSI</th><th>3일후</th><th>5일후</th><th>10일후</th><th>20일후</th><th>60일후</th><th>차트</th></tr></thead>
+            <tbody>${events.map((e, i) => `<tr>
               <td>${e.scan_date || '-'}</td>
               <td>${(e.signals || []).map(s => `<span class="badge ${getBadgeClass(s)}">${esc(s)}</span>`).join(' ')}</td>
               <td>${formatNumber(e.price_close)}</td>
               <td>${e.rsi14 != null ? e.rsi14.toFixed(0) : '-'}</td>
+              <td class="${returnClass(e.return_3d)}">${formatPercent(e.return_3d)}</td>
               <td class="${returnClass(e.return_5d)}">${formatPercent(e.return_5d)}</td>
+              <td class="${returnClass(e.return_10d)}">${formatPercent(e.return_10d)}</td>
               <td class="${returnClass(e.return_20d)}">${formatPercent(e.return_20d)}</td>
               <td class="${returnClass(e.return_60d)}">${formatPercent(e.return_60d)}</td>
+              <td><button class="btn-chart-mini" data-idx="${i}">📈</button></td>
             </tr>`).join('')}</tbody>
           </table>
         </div>` : '<p class="empty-state">신호 이력 없음</p>';
 
       document.getElementById('modal-body').innerHTML = summaryHtml + tableHtml;
+      document.getElementById('modal-chart-section').style.display = 'none';
+
+      // 차트 버튼 이벤트
+      document.querySelectorAll('.btn-chart-mini').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const ev = events[parseInt(btn.dataset.idx)];
+          if (!ev) return;
+          try {
+            const histData = await apiFetch(`/api/price-history?symbol=${encodeURIComponent(symbol)}`);
+            const hist = Array.isArray(histData) ? histData : (histData.rows || []);
+            renderModalPriceChart(hist, ev.scan_date, `${ev.name || symbol} — ${ev.scan_date} 신호 전후 가격`);
+          } catch (e) {
+            showToast('가격 차트 로딩 실패: ' + e.message, 'error');
+          }
+        });
+      });
     } catch (e) {
       document.getElementById('modal-body').innerHTML = `<p style="color:var(--accent-red);">조회 실패: ${esc(e.message)}</p>`;
     }
@@ -662,6 +900,8 @@
 
   function closeModal() {
     document.getElementById('modal-overlay').classList.remove('active');
+    document.getElementById('modal-chart-section').style.display = 'none';
+    if (modalPriceChart) { modalPriceChart.destroy(); modalPriceChart = null; }
   }
 
   document.getElementById('modal-close').addEventListener('click', closeModal);

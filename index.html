@@ -96,8 +96,12 @@
           <tr>
             <th>신호명</th>
             <th>발생횟수</th>
+            <th>3일 수익률</th>
+            <th>3일 승률</th>
             <th>5일 수익률</th>
             <th>5일 승률</th>
+            <th>10일 수익률</th>
+            <th>10일 승률</th>
             <th>20일 수익률</th>
             <th>20일 승률</th>
             <th>60일 수익률</th>
@@ -117,6 +121,13 @@
         <button class="scorecard-close" id="scorecard-close">&times;</button>
       </div>
       <div id="scorecard-body"></div>
+      <div id="price-path-section" style="display:none; margin-top:16px;">
+        <div class="sc-section-title">신호 발생 전후 평균 가격 흐름</div>
+        <div class="price-path-meta" id="price-path-meta"></div>
+        <div class="chart-container" style="height:220px;">
+          <canvas id="price-path-chart"></canvas>
+        </div>
+      </div>
     </div>
 
     <!-- Combo Analysis -->
@@ -320,6 +331,12 @@
         <button class="modal-close" id="modal-close">&times;</button>
       </div>
       <div id="modal-body"></div>
+      <div id="modal-chart-section" style="display:none; padding: 0 20px 20px;">
+        <div class="sc-section-title" style="margin-bottom:8px;" id="modal-chart-title"></div>
+        <div class="chart-container" style="height:200px;">
+          <canvas id="modal-price-chart"></canvas>
+        </div>
+      </div>
     </div>
   </div>
 

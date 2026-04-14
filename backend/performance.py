@@ -98,17 +98,20 @@ def update_all_returns() -> int:
             continue
 
         returns: dict[str, Any] = {
+            "return_3d":  calculate_forward_return(history, scan_date, 3),
             "return_5d":  calculate_forward_return(history, scan_date, 5),
             "return_10d": calculate_forward_return(history, scan_date, 10),
             "return_20d": calculate_forward_return(history, scan_date, 20),
             "return_60d": calculate_forward_return(history, scan_date, 60),
         }
 
+        g3,  l3  = calculate_max_gain_loss(history, scan_date, 3)
         g5,  l5  = calculate_max_gain_loss(history, scan_date, 5)
         g20, l20 = calculate_max_gain_loss(history, scan_date, 20)
         g60, l60 = calculate_max_gain_loss(history, scan_date, 60)
         returns.update({
-            "max_gain_5d": g5,  "max_loss_5d": l5,
+            "max_gain_3d": g3,   "max_loss_3d": l3,
+            "max_gain_5d": g5,   "max_loss_5d": l5,
             "max_gain_20d": g20, "max_loss_20d": l20,
             "max_gain_60d": g60, "max_loss_60d": l60,
         })

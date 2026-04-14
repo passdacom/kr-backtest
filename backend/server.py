@@ -19,7 +19,9 @@ from backend.db import (
     get_signal_events,
     get_signal_stats,
     get_signal_scorecard,
+    get_signal_price_path,
     get_stock_signal_history,
+    get_price_history,
     get_conn,
 )
 
@@ -45,8 +47,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/signal-returns":          self.handle_signal_returns,
             "/api/analysis/signal-stats":   self.handle_signal_stats,
             "/api/analysis/signal-scorecard": self.handle_signal_scorecard,
+            "/api/analysis/price-path":       self.handle_price_path,
             "/api/analysis/similar-now":    self.handle_similar_now,
             "/api/stock-history":           self.handle_stock_history,
+            "/api/price-history":           self.handle_price_history,
         }
 
         if path in routes:
@@ -191,12 +195,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(get_signal_scorecard(signal_name, period=period))
 
+    def handle_price_path(self, params: dict) -> None:
+        signal_name = params.get("signal", [None])[0]
+        period      = params.get("period", [None])[0]
+        if not signal_name:
+            self.send_json({"error": "signal parameter required"}, 400)
+            return
+        self.send_json(get_signal_price_path(signal_name, period=period))
+
     def handle_stock_history(self, params: dict) -> None:
         symbol = params.get("symbol", [None])[0]
         if not symbol:
             self.send_json({"error": "symbol parameter required"}, 400)
             return
         self.send_json(get_stock_signal_history(symbol))
+
+    def handle_price_history(self, params: dict) -> None:
+        symbol    = params.get("symbol", [None])[0]
+        date_from = params.get("date_from", [None])[0]
+        date_to   = params.get("date_to", [None])[0]
+        if not symbol:
+            self.send_json({"error": "symbol parameter required"}, 400)
+            return
+        rows = get_price_history(symbol, date_from=date_from, date_to=date_to)
+        self.send_json(rows)
 
     def handle_similar_now(self, params: dict) -> None:
         target_date = params.get("date", [None])[0]

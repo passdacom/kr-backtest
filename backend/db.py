@@ -27,7 +27,13 @@ def get_conn() -> sqlite3.Connection:
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add new columns to existing tables if missing."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(signal_returns)")}
-    for col in ("max_gain_5d", "max_loss_5d", "max_gain_60d", "max_loss_60d"):
+    new_cols = (
+        "return_3d",
+        "max_gain_3d", "max_loss_3d",
+        "max_gain_5d", "max_loss_5d",
+        "max_gain_60d", "max_loss_60d",
+    )
+    for col in new_cols:
         if col not in existing:
             conn.execute(f"ALTER TABLE signal_returns ADD COLUMN {col} REAL")
     conn.commit()
@@ -89,10 +95,13 @@ def init_db() -> None:
                 CREATE TABLE IF NOT EXISTS signal_returns (
                     signal_event_id INTEGER PRIMARY KEY
                         REFERENCES signal_events(id) ON DELETE CASCADE,
+                    return_3d       REAL,
                     return_5d       REAL,
                     return_10d      REAL,
                     return_20d      REAL,
                     return_60d      REAL,
+                    max_gain_3d     REAL,
+                    max_loss_3d     REAL,
                     max_gain_5d     REAL,
                     max_loss_5d     REAL,
                     max_gain_20d    REAL,
@@ -356,16 +365,23 @@ def update_signal_returns(event_id: int, returns: dict[str, Any]) -> None:
         try:
             conn.execute(
                 """INSERT OR REPLACE INTO signal_returns
-                   (signal_event_id, return_5d, return_10d, return_20d, return_60d,
-                    max_gain_5d, max_loss_5d, max_gain_20d, max_loss_20d,
-                    max_gain_60d, max_loss_60d, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (signal_event_id,
+                    return_3d, return_5d, return_10d, return_20d, return_60d,
+                    max_gain_3d, max_loss_3d,
+                    max_gain_5d, max_loss_5d,
+                    max_gain_20d, max_loss_20d,
+                    max_gain_60d, max_loss_60d,
+                    updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     event_id,
+                    returns.get("return_3d"),
                     returns.get("return_5d"),
                     returns.get("return_10d"),
                     returns.get("return_20d"),
                     returns.get("return_60d"),
+                    returns.get("max_gain_3d"),
+                    returns.get("max_loss_3d"),
                     returns.get("max_gain_5d"),
                     returns.get("max_loss_5d"),
                     returns.get("max_gain_20d"),
@@ -395,7 +411,6 @@ def get_pending_return_events() -> list[dict[str, Any]]:
 
 
 def get_signal_stats(period: str | None = None) -> list[dict[str, Any]]:
-    params: list[Any] = []
     date_filter = ""
     if period == "3m":
         date_filter = "AND se.scan_date >= date('now', '-3 months')"
@@ -408,12 +423,16 @@ def get_signal_stats(period: str | None = None) -> list[dict[str, Any]]:
             f"""SELECT
                  j.value AS signal_name,
                  COUNT(DISTINCT se.id) AS event_count,
+                 AVG(sr.return_3d)  AS avg_return_3d,
                  AVG(sr.return_5d)  AS avg_return_5d,
+                 AVG(sr.return_10d) AS avg_return_10d,
                  AVG(sr.return_20d) AS avg_return_20d,
                  AVG(sr.return_60d) AS avg_return_60d,
                  AVG(sr.max_gain_20d) AS avg_max_gain_20d,
                  AVG(sr.max_loss_20d) AS avg_max_loss_20d,
+                 SUM(CASE WHEN sr.return_3d  > 0 THEN 1 ELSE 0 END) AS win_3d,
                  SUM(CASE WHEN sr.return_5d  > 0 THEN 1 ELSE 0 END) AS win_5d,
+                 SUM(CASE WHEN sr.return_10d > 0 THEN 1 ELSE 0 END) AS win_10d,
                  SUM(CASE WHEN sr.return_20d > 0 THEN 1 ELSE 0 END) AS win_20d,
                  SUM(CASE WHEN sr.return_60d > 0 THEN 1 ELSE 0 END) AS win_60d,
                  COUNT(sr.signal_event_id) AS evaluated_count
@@ -428,9 +447,8 @@ def get_signal_stats(period: str | None = None) -> list[dict[str, Any]]:
         for r in rows:
             d = dict(r)
             ev = d.get("evaluated_count") or 0
-            d["win_rate_5d"]  = round(d["win_5d"]  / ev * 100, 1) if ev > 0 else None
-            d["win_rate_20d"] = round(d["win_20d"] / ev * 100, 1) if ev > 0 else None
-            d["win_rate_60d"] = round(d["win_60d"] / ev * 100, 1) if ev > 0 else None
+            for n in ("3d", "5d", "10d", "20d", "60d"):
+                d[f"win_rate_{n}"] = round(d[f"win_{n}"] / ev * 100, 1) if ev > 0 else None
             result.append(d)
         return result
     finally:
@@ -450,7 +468,8 @@ def get_signal_scorecard(signal_name: str, period: str | None = None) -> dict[st
         rows = conn.execute(
             f"""SELECT se.scan_date, se.symbol, se.name, se.market,
                        se.price_close, se.rsi14, se.trend_score, se.momentum_score,
-                       sr.return_5d, sr.return_20d, sr.return_60d,
+                       sr.return_3d, sr.return_5d, sr.return_10d, sr.return_20d, sr.return_60d,
+                       sr.max_gain_3d, sr.max_loss_3d,
                        sr.max_gain_5d, sr.max_loss_5d,
                        sr.max_gain_20d, sr.max_loss_20d,
                        sr.max_gain_60d, sr.max_loss_60d
@@ -473,54 +492,132 @@ def get_signal_scorecard(signal_name: str, period: str | None = None) -> dict[st
             v = [x for x in vals if x is not None]
             return round(sum(1 for x in v if x > 0) / len(v) * 100, 1) if v else None
 
-        # Return distribution buckets for histogram
         def bucket_distribution(vals):
             buckets = [
                 ("< -10%", lambda x: x < -10),
                 ("-10~-5%", lambda x: -10 <= x < -5),
-                ("-5~0%", lambda x: -5 <= x < 0),
-                ("0~5%", lambda x: 0 <= x < 5),
-                ("5~10%", lambda x: 5 <= x < 10),
-                ("10~20%", lambda x: 10 <= x < 20),
-                ("> 20%", lambda x: x >= 20),
+                ("-5~0%",   lambda x: -5 <= x < 0),
+                ("0~5%",    lambda x: 0 <= x < 5),
+                ("5~10%",   lambda x: 5 <= x < 10),
+                ("10~20%",  lambda x: 10 <= x < 20),
+                ("> 20%",   lambda x: x >= 20),
             ]
             v = [x for x in vals if x is not None]
-            return [{"label": label, "count": sum(1 for x in v if fn(x))} for label, fn in buckets]
+            return [{"label": lbl, "count": sum(1 for x in v if fn(x))} for lbl, fn in buckets]
 
-        r20 = [e.get("return_20d") for e in evaluated]
-        r5  = [e.get("return_5d")  for e in evaluated]
-        r60 = [e.get("return_60d") for e in evaluated]
-
-        # Recent events (last 10)
-        recent = events[:10]
+        def stats_for(n_key, gain_key, loss_key):
+            rv = [e.get(n_key) for e in evaluated]
+            return {
+                "avg_return":  safe_avg(rv),
+                "win_rate":    win_rate(rv),
+                "avg_max_gain": safe_avg([e.get(gain_key) for e in evaluated]),
+                "avg_max_loss": safe_avg([e.get(loss_key) for e in evaluated]),
+            }
 
         return {
-            "signal_name": signal_name,
-            "total_count": len(events),
+            "signal_name":    signal_name,
+            "total_count":    len(events),
             "evaluated_count": len(evaluated),
-            "stats_5d": {
-                "avg_return": safe_avg(r5),
-                "win_rate": win_rate(r5),
-                "avg_max_gain": safe_avg([e.get("max_gain_5d") for e in evaluated]),
-                "avg_max_loss": safe_avg([e.get("max_loss_5d") for e in evaluated]),
-            },
-            "stats_20d": {
-                "avg_return": safe_avg(r20),
-                "win_rate": win_rate(r20),
-                "avg_max_gain": safe_avg([e.get("max_gain_20d") for e in evaluated]),
-                "avg_max_loss": safe_avg([e.get("max_loss_20d") for e in evaluated]),
-            },
-            "stats_60d": {
-                "avg_return": safe_avg(r60),
-                "win_rate": win_rate(r60),
-                "avg_max_gain": safe_avg([e.get("max_gain_60d") for e in evaluated]),
-                "avg_max_loss": safe_avg([e.get("max_loss_60d") for e in evaluated]),
-            },
-            "distribution_20d": bucket_distribution(r20),
-            "recent_events": recent,
+            "stats_3d":  stats_for("return_3d",  "max_gain_3d",  "max_loss_3d"),
+            "stats_5d":  stats_for("return_5d",  "max_gain_5d",  "max_loss_5d"),
+            "stats_10d": stats_for("return_10d", "max_gain_5d",  "max_loss_5d"),
+            "stats_20d": stats_for("return_20d", "max_gain_20d", "max_loss_20d"),
+            "stats_60d": stats_for("return_60d", "max_gain_60d", "max_loss_60d"),
+            "distribution_20d": bucket_distribution([e.get("return_20d") for e in evaluated]),
+            "recent_events": events[:10],
         }
     finally:
         conn.close()
+
+
+def get_signal_price_path(signal_name: str, period: str | None = None) -> dict[str, Any]:
+    """
+    신호 발생 전후 정규화된 가격 경로(평균선)를 반환한다.
+    각 발생 시점을 0%로 놓고 -20 ~ +60 거래일 구간의 평균 수익률을 계산한다.
+    """
+    date_filter = ""
+    if period == "3m":
+        date_filter = "AND se.scan_date >= date('now', '-3 months')"
+    elif period == "6m":
+        date_filter = "AND se.scan_date >= date('now', '-6 months')"
+
+    checkpoints = [-20, -10, -5, -3, 0, 3, 5, 10, 20, 60]
+
+    conn = get_conn()
+    try:
+        events = conn.execute(
+            f"""SELECT se.symbol, se.scan_date
+                FROM signal_events se,
+                     json_each(se.signals_json) j
+                WHERE j.value = ? {date_filter}
+                ORDER BY se.scan_date DESC
+                LIMIT 200""",
+            (signal_name,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    paths: list[dict[int, float]] = []
+
+    for ev in events:
+        symbol    = ev["symbol"]
+        scan_date = ev["scan_date"]
+
+        # 신호일 기준 앞뒤 충분한 history 조회
+        history = get_price_history(symbol)
+        if not history:
+            continue
+
+        # 신호일 인덱스 찾기
+        entry_idx = None
+        for i, row in enumerate(history):
+            if row["date"] >= scan_date:
+                entry_idx = i
+                break
+        if entry_idx is None:
+            continue
+
+        entry_close = history[entry_idx].get("close")
+        if not entry_close or entry_close <= 0:
+            continue
+
+        path: dict[int, float] = {}
+        for day in checkpoints:
+            idx = entry_idx + day
+            if 0 <= idx < len(history):
+                close = history[idx].get("close")
+                if close and close > 0:
+                    path[day] = round((close / entry_close - 1) * 100, 4)
+
+        if 0 in path:
+            paths.append(path)
+
+    # 체크포인트별 평균/중앙값 집계
+    result_data: list[dict[str, Any]] = []
+    for day in checkpoints:
+        vals = [p[day] for p in paths if day in p]
+        if vals:
+            vals_sorted = sorted(vals)
+            n = len(vals_sorted)
+            median = vals_sorted[n // 2] if n % 2 else (vals_sorted[n//2-1] + vals_sorted[n//2]) / 2
+            result_data.append({
+                "day":    day,
+                "avg":    round(sum(vals) / n, 3),
+                "median": round(median, 3),
+                "q25":    round(vals_sorted[n // 4], 3),
+                "q75":    round(vals_sorted[3 * n // 4], 3),
+                "count":  n,
+            })
+        else:
+            result_data.append({"day": day, "avg": None, "median": None,
+                                 "q25": None, "q75": None, "count": 0})
+
+    return {
+        "signal_name":  signal_name,
+        "path_count":   len(paths),
+        "checkpoints":  checkpoints,
+        "data":         result_data,
+    }
 
 
 def get_stock_signal_history(symbol: str) -> dict[str, Any]:

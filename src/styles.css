@@ -1106,3 +1106,33 @@ tbody tr.clickable { cursor: pointer; }
   color: var(--text-secondary);
   line-height: 1.7;
 }
+
+/* ===== 5-col scorecard row ===== */
+.sc-stat-row {
+  grid-template-columns: repeat(5, 1fr);
+}
+@media (max-width: 900px) {
+  .sc-stat-row { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 600px) {
+  .sc-stat-row { grid-template-columns: 1fr 1fr; }
+}
+
+/* ===== Price path ===== */
+.price-path-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+/* ===== Mini chart button ===== */
+.btn-chart-mini {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 1rem;
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: background var(--transition);
+}
+.btn-chart-mini:hover { background: var(--bg-secondary); }
